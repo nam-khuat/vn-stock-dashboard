@@ -1,0 +1,47 @@
+# VN Stock Dashboard
+services:
+  db:
+    image: postgres:16
+    container_name: vn-stock-db
+    restart: always
+    environment:
+      POSTGRES_DB: vn_stock_dashboard
+      POSTGRES_USER: stock
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - vn-stock-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U stock -d vn_stock_dashboard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: vn-stock-backend
+    restart: always
+    environment:
+      - VNSTOCK_API_KEY=${VNSTOCK_API_KEY:-}
+      - DATABASE_URL=postgresql+psycopg://stock:${DB_PASSWORD}@db:5432/vn_stock_dashboard
+      - TZ=Asia/Ho_Chi_Minh
+      - REFRESH_SCHEDULE=30 7 * * 1-5
+      - REFRESH_TIMEZONE=Asia/Ho_Chi_Minh
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Build frontend (vite build) + serve dist bằng nginx, proxy /api sang backend.
+  # Port 5173 là port Cloudflare Tunnel đang trỏ tới.
+  frontend:
+    build: ./frontend
+    container_name: vn-stock-frontend
+    restart: always
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  vn-stock-db:
