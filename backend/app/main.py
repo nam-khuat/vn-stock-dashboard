@@ -3,15 +3,25 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from config import CORS_ORIGINS
+from config import CORS_ORIGINS, REFRESH_COOLDOWN_MINUTES
 from db import Basket, StockScore, UpdateStatus, get_db, init_db
-from schemas import BasketOut, BasketStocksOut, RefreshOut, StatusOut, StockOut
-from scheduler import is_running, run_refresh, start_scheduler, stop_scheduler
+from schemas import (
+    BasketOut,
+    BasketStocksOut,
+    HistoryPoint,
+    RefreshOut,
+    StatusOut,
+    StockHistoryOut,
+    StockOut,
+)
+from scheduler import is_running, next_scheduled_run, run_refresh, start_scheduler, stop_scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +47,7 @@ app.add_middleware(
 
 @app.get("/api/baskets", response_model=list[BasketOut])
 def list_baskets(db: Session = Depends(get_db)):
-    baskets = db.query(Basket).all()
+    baskets = db.query(Basket).filter(Basket.active.is_(True)).all()
     def sort_key(b: Basket):
         return (0 if b.kind == "index" else 1, 0 if b.name == "VN30" else 1, b.name)
     baskets.sort(key=sort_key)
@@ -92,10 +102,27 @@ def _to_stock_out(r: StockScore) -> StockOut:
     )
 
 
+def _cooldown_until(st: UpdateStatus | None) -> datetime | None:
+    """Sau 1 lần quét thành công, khóa refresh thủ công trong REFRESH_COOLDOWN_MINUTES phút."""
+    if REFRESH_COOLDOWN_MINUTES <= 0 or st is None or st.status != "ok" or st.last_success is None:
+        return None
+    until = st.last_success + timedelta(minutes=REFRESH_COOLDOWN_MINUTES)
+    return until if until > datetime.now(timezone.utc) else None
+
+
 @app.post("/api/refresh", response_model=RefreshOut)
-def refresh():
+def refresh(db: Session = Depends(get_db)):
     if is_running():
         return RefreshOut(status="running")
+
+    until = _cooldown_until(db.get(UpdateStatus, 1))
+    if until is not None:
+        retry_after = max(1, int((until - datetime.now(timezone.utc)).total_seconds()))
+        return JSONResponse(
+            status_code=429,
+            content={"status": "cooldown", "retry_after": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
 
     def worker():
         run_refresh(trigger="thu cong")
@@ -107,12 +134,39 @@ def refresh():
 @app.get("/api/status", response_model=StatusOut)
 def status(db: Session = Depends(get_db)):
     st = db.get(UpdateStatus, 1)
+    running = is_running()
     if st is None:
-        return StatusOut(status="idle")
+        return StatusOut(status="running" if running else "idle", next_run=next_scheduled_run())
+    # Lock trong process là nguồn sự thật; DB có thể chậm hơn vài ms lúc bắt đầu/kết thúc.
+    current = "running" if running else ("error" if st.status == "running" else st.status)
     return StatusOut(
-        status=st.status,
+        status=current,
         last_success=st.last_success,
         last_try=st.last_try,
         snap_day=st.snap_day,
         message=st.message,
+        next_run=next_scheduled_run(),
+        cooldown_until=None if running else _cooldown_until(st),
     )
+
+
+@app.get("/api/stocks/{symbol}/history", response_model=StockHistoryOut)
+def stock_history(symbol: str, days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db)):
+    """Lịch sử score/giá theo snapshot ngày. 1 mã nằm ở nhiều rổ với cùng dữ liệu → DISTINCT ON snap_day."""
+    sym = symbol.strip().upper()
+    rows = (
+        db.query(StockScore)
+        .filter(StockScore.symbol == sym, StockScore.error.is_(None))
+        .distinct(StockScore.snap_day)
+        .order_by(StockScore.snap_day.desc(), StockScore.id.desc())
+        .limit(days)
+        .all()
+    )
+    points = [
+        HistoryPoint(
+            snap_day=r.snap_day, trade_date=r.trade_date, close=r.close,
+            change_pct=r.change_pct, score=r.score,
+        )
+        for r in reversed(rows)
+    ]
+    return StockHistoryOut(symbol=sym, points=points)

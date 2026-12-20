@@ -10,7 +10,6 @@ from vnstock import Market, Reference
 
 from config import (
     ANALYZE_MAX_WORKERS,
-    FALLBACK_WATCHLIST,
     INDUSTRY_ICB_LEVEL,
     OHLCV_COUNT,
     RATE_LIMIT_MAX_RETRY,
@@ -18,7 +17,6 @@ from config import (
     REQUEST_DELAY,
     RETRY_BASE_DELAY,
     RETRY_MAX_ATTEMPTS,
-    UNIVERSE_GROUP,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,42 +86,33 @@ def get_symbols_by_group(group: str) -> list[str]:
         return []
 
 
-def get_universe_symbols() -> list[str]:
-    symbols = get_symbols_by_group(UNIVERSE_GROUP)
-    return symbols if symbols else FALLBACK_WATCHLIST
+def get_listing_maps() -> tuple[dict[str, str], dict[str, str]]:
+    """Gọi bảng phân ngành ICB **một lần**, trả về (symbol→ngành ICB, symbol→tên công ty).
 
-
-def get_symbol_industry_map() -> dict[str, str]:
+    Map nào lỗi/rỗng sẽ là {} — caller phải coi {} là "không có dữ liệu", không phải "không có ngành".
+    """
     try:
         from vnstock.explorer.vci import Listing
 
-        listing = Listing()
-        df = call_with_retry(listing.symbols_by_industries)
-        if df is None or df.empty:
-            logger.warning("Không lấy được bảng phân ngành ICB (trả về rỗng).")
-            return {}
-
-        filtered = df[(df["icb_level"] == INDUSTRY_ICB_LEVEL) & (df["com_type_code"] == "CT")]
-        return dict(zip(filtered["symbol"], filtered["icb_name"]))
+        df = call_with_retry(Listing().symbols_by_industries)
     except Exception as err:
         logger.warning("Lỗi lấy bảng phân ngành ICB: %s", err)
-        return {}
+        return {}, {}
 
+    if df is None or df.empty:
+        logger.warning("Không lấy được bảng phân ngành ICB (trả về rỗng).")
+        return {}, {}
 
-def get_company_name_map() -> dict[str, str]:
+    industry_map: dict[str, str] = {}
+    company_map: dict[str, str] = {}
     try:
-        from vnstock.explorer.vci import Listing
-
-        listing = Listing()
-        df = call_with_retry(listing.symbols_by_industries)
-        if df is None or df.empty:
-            return {}
-        if "organ_name" not in df.columns:
-            return {}
-        return dict(zip(df["symbol"], df["organ_name"]))
+        filtered = df[(df["icb_level"] == INDUSTRY_ICB_LEVEL) & (df["com_type_code"] == "CT")]
+        industry_map = dict(zip(filtered["symbol"], filtered["icb_name"]))
     except Exception as err:
-        logger.warning("Lỗi lấy tên công ty: %s", err)
-        return {}
+        logger.warning("Lỗi parse phân ngành ICB: %s", err)
+    if "organ_name" in df.columns:
+        company_map = {s: n for s, n in zip(df["symbol"], df["organ_name"]) if isinstance(n, str) and n}
+    return industry_map, company_map
 
 
 def get_ohlcv_data(symbol: str) -> pd.DataFrame | None:

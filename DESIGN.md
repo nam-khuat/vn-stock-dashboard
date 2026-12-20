@@ -120,38 +120,43 @@ Ghi chú thiết kế:
   "toàn bộ mã".
 - Cùng mã có thể xuất hiện ở nhiều rổ (VD HPG ở VN30, VN100, ngành "Thép") — đúng mong muốn.
 
-## 5. Logic tính score (GIỮ NGUYÊN, port từ n8n)
+## 5. Logic tính score (v2 — sửa từ bản port n8n)
 
-Nguồn gốc: `vnstock-api/analysis.py` (hàm `analyze_stock`) + `indicators.py`.
+Bản v1 port nguyên từ n8n (`vnstock-api/analysis.py`). Ngày 2026-12-20 rà soát và sửa
+các lỗi công thức thành **v2** (`SCORE_VERSION` trong `scoring.py`, lưu ở
+`score_breakdown.v`; snapshot cũ không có `v` = v1). Test: `backend/tests/test_scoring.py`.
 
-Dữ liệu đầu vào: `Market.equity(symbol).ohlcv(count=30, interval="1D")`.
+Dữ liệu đầu vào: `Market.equity(symbol).ohlcv(count=120, interval="1D")` (v1: 30 phiên —
+không đủ để RSI/ATR kiểu Wilder hội tụ).
 
-Các đại lượng tính:
-- `change` = `close - prev_close`; `change_pct` = `(close - prev_close)/prev_close*100`, round 2.
-- `avg_vol_10` = mean(volume, 10 phiên gần nhất).
-- `vol_ratio` = `volume / avg_vol_10` (nếu avg>0, ngược 1.0), round 2.
-- `MA20` = mean(close, tail=20); `above_ma20` = `close > MA20`.
-- `RSI14` theo công thức RSI (gain/loss) trong indicators.py:32.
+Các đại lượng:
+- `change_pct` = `(close - prev_close)/prev_close*100` — so ngưỡng bằng giá trị **chưa làm tròn**.
+- `avg_vol_10` = mean(volume) của **10 phiên trước** phiên hiện tại (v1 gồm cả hôm nay →
+  KL gấp đôi chỉ ra 1.82x).
+- `vol_ratio` = `volume / avg_vol_10`.
+- `MA20` = mean(close, 20) — chỉ tính khi đủ 20 phiên (v1 chấp nhận 10 phiên).
+- `RSI14` = **Wilder** (seed SMA 14, sau đó RMA) — khớp bảng điện/TradingView
+  (v1 dùng SMA 14 delta = Cutler's RSI, lệch vài điểm).
+- `ATR14` = **Wilder** trên True Range.
 
 **Score (thang 0–10):**
 
-| # | Tiêu chí | Điểm | Trị | Code ref |
-|---|---|---|---|---|
-| 1 | Tăng giá | 3 | `change_pct >= 2.5` → +3 | analysis.py:209 |
-|   |          | 2 | `change_pct > 0` → +2 | analysis.py:211 |
-| 2 | Thanh khoản | 3 | `vol_ratio >= 1.5` → +3 | analysis.py:215 |
-|   |            | 2 | `vol_ratio >= 1.2` → +2 | analysis.py:217 |
-| 3 | Xu hướng MA20 | 2 | `above_ma20` → +2 | analysis.py:221 |
-| 4 | Momentum RSI | 2 | `48 <= RSI14 <= 72` → +2 | analysis.py:225 |
+| # | Tiêu chí | Điểm | Điều kiện |
+|---|---|---|---|
+| 1 | Tăng giá | 3 / 2 | `change_pct ≥ 2.5` / `> 0` |
+| 2 | Thanh khoản | 3 / 2 | **chỉ khi `change_pct > 0`**: `vol_ratio ≥ 1.5` / `≥ 1.2` (v1 cộng cả phiên giảm — KL lớn phiên giảm là áp lực bán) |
+| 3 | Xu hướng | 2 | `close > MA20` |
+| 4 | Động lượng | 2 | `48 ≤ RSI14 ≤ 72` |
 
-**Sắp xếp mặc định: `(score desc, change_pct desc)`** — đúng `app.py:88`.
+Mã không có nến ở phiên mới nhất của thị trường (tạm ngừng GD…) → `score = null`,
+`error` ghi rõ phiên dữ liệu, xuống cuối bảng (không xếp hạng bằng dữ liệu cũ).
 
-Breakdown điểm từng tiêu chí được lưu vào cột `score_breakdown` (JSONB
-`{price, liquidity, trend, momentum}`) để frontend hiển thị chi tiết mà không phải
-tính lại.
+**Sắp xếp mặc định: `(score desc, change_pct desc)`.**
 
-Các mức giá hỗ trợ/kháng cự/ATR/vùng mua/stop-loss/target port nguyên từ
-`calc_levels()` (indicators.py:66) và lưu vào DB (mục 4).
+Breakdown điểm lưu ở `score_breakdown` (JSONB `{price, liquidity, trend, momentum, v}`).
+
+Các mốc hỗ trợ/kháng cự 20 phiên, vùng mua, stop-loss, target giữ logic `calc_levels()`
+từ n8n (chỉ ATR đổi sang Wilder).
 
 ## 6. Nguồn rổ: VN30, VN100, ngành
 
@@ -179,10 +184,11 @@ Các mức giá hỗ trợ/kháng cự/ATR/vùng mua/stop-loss/target port nguy�
 |---|---|---|
 | GET | `/api/baskets` | Danh sách rổ `[{id, name, kind, slug, symbol_count}]`, sắp index trước (VN30→VN100) rồi industry theo thứ tự alphabet. |
 | GET | `/api/baskets/{id}/stocks` | Toàn bộ mã trong rổ theo `snap_day` (hoặc `trade_date`) mới nhất, đủ trường score. **Sắp theo (score desc, change_pct desc)**. Kèm `updated_at`. |
-| POST | `/api/refresh` | Kích hoạt quét lại (chặn nếu đang chạy). Trả 202 `{status: running}`. |
-| GET | `/api/status` | `{status, last_success, last_try, snap_day, message}` cho nút Refresh và "Updated at". |
+| POST | `/api/refresh` | Kích hoạt quét lại. Đang chạy → `{status: running}`. Trong `REFRESH_COOLDOWN_MINUTES` (mặc định 15) sau lần quét thành công → **429** `{status: cooldown, retry_after}` (endpoint công khai qua tunnel, chống spam đốt rate limit vnstock). |
+| GET | `/api/status` | `{status, last_success, last_try, snap_day, message, next_run, cooldown_until}`. `status=running` lấy từ lock trong process (không tin cột DB). |
+| GET | `/api/stocks/{symbol}/history?days=30` | Lịch sử score/giá theo `snap_day` (DISTINCT ON snap_day vì 1 mã nằm ở nhiều rổ). Dùng cho chart trong drawer. |
 
-Client bấm **Refresh** → POST `/api/refresh` → poll `/api/status` mỗi 2s → hiển thị trạng thái.
+Client bấm **Cập nhật** → POST `/api/refresh` → poll `/api/status` mỗi 3s (chỉ khi đang chạy) → hiển thị trạng thái.
 
 **CORS**: backend phải khai báo `CORSMiddleware` cho phép origin `http://localhost:5173`
 (Frontend Vite dev, port khác với FastAPI) — nếu quên sẽ bị chặn ngay khi gọi API.
@@ -191,9 +197,10 @@ Client bấm **Refresh** → POST `/api/refresh` → poll `/api/status` mỗi 2s
 
 - **Tự động**: APScheduler cron `30 7 * * 1-5`, timezone **khai báo tường minh**
   `timezone="Asia/Ho_Chi_Minh"` (KHÔNG dựa vào timezone hệ thống — nếu deploy server
-  đặt UTC sẽ lệch giờ VN). Khi khởi động: nếu chưa có dữ liệu cho `trade_date` mới
-  nhất thì chạy luôn.
-- **Thủ công**: POST `/api/refresh`, chặn nếu đang `running`.
+  đặt UTC sẽ lệch giờ VN). Khi khởi động: chỉ quét nếu `last_success` cũ hơn lần
+  chạy theo lịch gần nhất (tính từ chính cron) — restart cuối tuần / trong ngày không
+  quét lại vô ích. Status `running` còn sót do process bị kill được reset thành `error`.
+- **Thủ công**: POST `/api/refresh`, chặn nếu đang chạy hoặc trong cooldown.
 - Lỗi từng mã: ghi `error` ở dòng đó; các mã còn lại vẫn lưu bình thường.
 
 **Scheduler chạy trong backend container** (`restart: always`), tương tự Nova trên
@@ -207,8 +214,13 @@ không dùng Docker: systemd unit hoặc pm2 — nhưng ưu tiên Docker.)
 - Mỗi ngày 1 `snap_day`; **1 rổ + 1 mã + cùng ngày = 1 dòng duy nhất**.
 - Khi refresh lần 2 trở đi trong cùng ngày → `INSERT ... ON CONFLICT
   (basket_id, symbol, snap_day) DO UPDATE SET ...` — **ghi đè** snapshot cũ, giữ
-  lịch sử theo ngày chứ không theo số lần chạy. (Xóa sạch dữ liệu rổ không còn
-  thuộc universe, tránh "mã hết hạn" còn sót.)
+  lịch sử theo ngày chứ không theo số lần chạy.
+- Mã lỗi ở lần quét sau trong cùng ngày → `ON CONFLICT DO NOTHING`: giữ dữ liệu tốt đã có.
+- Rổ không còn trong nguồn → **ẩn** (`baskets.active=false`), KHÔNG xóa (xóa sẽ cascade
+  mất lịch sử). Nếu nguồn danh sách (VN30/VN100/ICB) lỗi → dùng lại danh sách mã của
+  snapshot trước và không ẩn rổ nào.
+- Slug rổ ngành bỏ dấu tiếng Việt (`icb-bat-dong-san`); slug cũ được đổi tại chỗ (giữ id).
+- Schema thay đổi nhỏ áp dụng idempotent trong `db.init_db()` (`ALTER ... IF NOT EXISTS`).
 
 ### Quét dedup theo union (chống rate limit)
 
@@ -393,6 +405,7 @@ DB_PASSWORD=
 REFRESH_SCHEDULE=30 7 * * 1-5
 REFRESH_TIMEZONE=Asia/Ho_Chi_Minh
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173   # mặc định; prod qua nginx proxy nên không cần
+REFRESH_COOLDOWN_MINUTES=15       # khóa refresh thủ công sau 1 lần quét thành công; 0 = tắt
 ```
 
 > Lưu ý: `Reference().equity.list_by_group`, `explorer.vci.Listing`,

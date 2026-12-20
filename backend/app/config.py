@@ -34,6 +34,9 @@ DATABASE_URL = os.getenv(
 
 REFRESH_SCHEDULE = os.getenv("REFRESH_SCHEDULE", "30 7 * * 1-5")
 REFRESH_TIMEZONE = os.getenv("REFRESH_TIMEZONE", "Asia/Ho_Chi_Minh")
+# Chặn spam POST /api/refresh (endpoint công khai qua tunnel): sau 1 lần quét thành công
+# phải chờ ít nhất N phút mới cho quét thủ công tiếp. 0 = tắt.
+REFRESH_COOLDOWN_MINUTES = float(os.getenv("REFRESH_COOLDOWN_MINUTES", "15"))
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
 
@@ -52,4 +55,5 @@ RETRY_BASE_DELAY = 2.0
 RETRY_MAX_ATTEMPTS = 2
 ANALYZE_MAX_WORKERS = 4
 
-OHLCV_COUNT = 30
+# 120 phiên (~6 tháng): đủ cho MA20 và để RSI/ATR kiểu Wilder hội tụ về giá trị chuẩn.
+OHLCV_COUNT = int(os.getenv("OHLCV_COUNT", "120"))

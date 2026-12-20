@@ -1,115 +1,189 @@
-import React from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import ScoreBreakdown from './ScoreBreakdown.jsx'
-import ScoreBar, { scoreBandClass } from './ScoreBar.jsx'
+import ScoreBar from './ScoreBar.jsx'
 import Sparkline from './Sparkline.jsx'
-import { formatNumber, formatPct, pctClass, timeLabel } from '../format.js'
+import ScoreHistoryChart from './ScoreHistoryChart.jsx'
+import TradePlan from './TradePlan.jsx'
+import { fetchHistory } from '../api.js'
+import {
+  dateLabel,
+  formatChange,
+  formatPct,
+  formatPrice,
+  formatVolume,
+  formatRatio,
+  parseRatio,
+  pctClass,
+  scoreBandClass,
+  timeLabel,
+} from '../format.js'
 
-function FieldSet({ title, children }) {
+function Section({ title, aside, children }) {
   return (
     <section className="drawer-section">
-      <h4>{title}</h4>
+      <div className="drawer-section-head">
+        <h4>{title}</h4>
+        {aside}
+      </div>
       {children}
     </section>
   )
 }
 
-function Row({ label, value, valueClass }) {
+function Stat({ label, value, cls, sub }) {
   return (
-    <div className="drawer-row">
-      <span className="drawer-label">{label}</span>
-      <span className={`drawer-value ${valueClass || ''}`}>{value}</span>
+    <div className="stat">
+      <span className="stat-label">{label}</span>
+      <span className={`stat-value ${cls || ''}`}>{value}</span>
+      {sub && <span className="stat-sub">{sub}</span>}
     </div>
   )
 }
 
-export default function StockDetailDrawer({ stock, basketName, updatedAt, onClose }) {
+function useHistory(symbol) {
+  const [state, setState] = useState({ points: null, loading: false, error: null })
+  useEffect(() => {
+    if (!symbol) return undefined
+    const ctrl = new AbortController()
+    setState({ points: null, loading: true, error: null })
+    fetchHistory(symbol, 30, { signal: ctrl.signal })
+      .then((d) => setState({ points: d.points, loading: false, error: null }))
+      .catch((e) => {
+        if (e.name !== 'AbortError') setState({ points: null, loading: false, error: e.message })
+      })
+    return () => ctrl.abort()
+  }, [symbol])
+  return state
+}
+
+export default function StockDetailDrawer({ stock, basketName, updatedAt, onClose, onPrev, onNext, position }) {
+  const closeRef = useRef(null)
+  const bodyRef = useRef(null)
+  const history = useHistory(stock?.symbol)
+
+  useEffect(() => {
+    if (stock) {
+      closeRef.current?.focus({ preventScroll: true })
+      bodyRef.current?.scrollTo({ top: 0 })
+    }
+  }, [stock?.symbol]) // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!stock) return null
+  const s = stock
+  const ratio = parseRatio(s.vol_vs_avg10)
+  const range = s.high != null && s.low != null && s.high > s.low ? ((s.close - s.low) / (s.high - s.low)) * 100 : null
 
   return (
     <div className="drawer-overlay" onClick={onClose}>
-      <div className="drawer" onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div>
-            <div className="drawer-title">
-              <span className="symbol-code-lg">{stock.symbol}</span>
-              <ScoreBar score={stock.score} scoreMax={stock.score_max} showNum showDen />
-            </div>
-            <div className="drawer-subtitle">
-              {stock.company_name || '—'} · {basketName}
-            </div>
-            <div className="drawer-subtitle">
-              Ngày dữ liệu: {stock.trade_date || '—'} · Cập nhật:{' '}
-              {timeLabel(updatedAt)}
-            </div>
+      <aside
+        className="drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Chi tiết ${s.symbol}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="drawer-header">
+          <div className="drawer-nav">
+            <button className="icon-btn" onClick={onPrev} disabled={!onPrev} aria-label="Mã trước" title="Mã trước (←)">
+              ‹
+            </button>
+            <span className="drawer-pos">{position}</span>
+            <button className="icon-btn" onClick={onNext} disabled={!onNext} aria-label="Mã sau" title="Mã sau (→)">
+              ›
+            </button>
           </div>
-          <button className="drawer-close" onClick={onClose}>
+          <button ref={closeRef} className="icon-btn" onClick={onClose} aria-label="Đóng" title="Đóng (Esc)">
             ×
           </button>
-        </div>
+        </header>
 
-        {stock.error && (
-          <div className="drawer-error">Lỗi: {stock.error}</div>
-        )}
-
-        <FieldSet title="Giá phiên gần nhất">
-          <Row label="Open" value={formatNumber(stock.open)} />
-          <Row label="High" value={formatNumber(stock.high)} />
-          <Row label="Low" value={formatNumber(stock.low)} />
-          <Row label="Close" value={formatNumber(stock.close)} />
-          <Row
-            label="Thay đổi"
-            value={formatPct(stock.change_pct)}
-            valueClass={pctClass(stock.change_pct)}
-          />
-        </FieldSet>
-
-        <FieldSet title="Phân tích score">
-          <ScoreBreakdown breakdown={stock.score_breakdown} bandClass={scoreBandClass(stock.score)} />
-        </FieldSet>
-
-        <FieldSet title="Thanh khoản">
-          <Row label="Khối lượng" value={formatNumber(stock.volume)} />
-          <Row label="KL trung bình 10 phiên" value={formatNumber(stock.avg_vol_10)} />
-          <Row label="Tỷ lệ so tb10" value={stock.vol_vs_avg10 || '—'} />
-        </FieldSet>
-
-        <FieldSet title="Kỹ thuật">
-          <Row label="RSI (14)" value={stock.rsi_14 ?? '—'} />
-          <Row
-            label="MA20"
-            value={`${formatNumber(stock.ma20)} (${stock.above_ma20 == null ? '—' : stock.above_ma20 ? 'trên' : 'dưới'})`}
-          />
-          <div className="drawer-row">
-            <span className="drawer-label">Xu hướng 5 phiên</span>
-            <Sparkline data={stock.trend_5d} />
-          </div>
-          {stock.trend_5d && stock.trend_5d.length > 0 && (
-            <div className="trend-values">
-              {stock.trend_5d.map((v, i) => (
-                <span key={i} className="trend-value">
-                  {formatNumber(v)}
-                </span>
-              ))}
+        <div className="drawer-body" ref={bodyRef}>
+          <div className="drawer-hero">
+            <div className="drawer-hero-main">
+              <div className="drawer-title">
+                <span className="symbol-code-lg">{s.symbol}</span>
+                <span className="tag">{basketName}</span>
+              </div>
+              <div className="drawer-company">{s.company_name || '—'}</div>
             </div>
-          )}
-        </FieldSet>
+            <div className="drawer-price">
+              <div className={`price-lg ${pctClass(s.change_pct)}`}>{formatPrice(s.close)}</div>
+              <div className={`price-change ${pctClass(s.change_pct)}`}>
+                {formatChange(s.change)} ({formatPct(s.change_pct)})
+              </div>
+            </div>
+          </div>
 
-        <FieldSet title="Khuyến nghị kỹ thuật">
-          <Row label="Hỗ trợ 20 phiên" value={formatNumber(stock.support_20d)} />
-          <Row label="Kháng cự 20 phiên" value={formatNumber(stock.resistance_20d)} />
-          <Row label="ATR (14)" value={formatNumber(stock.atr14)} />
-          <Row
-            label="Vùng mua"
-            value={
-              stock.buy_zone
-                ? `${formatNumber(stock.buy_zone[0])} – ${formatNumber(stock.buy_zone[1])}`
-                : '—'
-            }
-          />
-          <Row label="Cắt lỗ" value={formatNumber(stock.stop_loss)} />
-          <Row label="Target" value={formatNumber(stock.target)} />
-        </FieldSet>
-      </div>
+          <div className="drawer-meta">
+            Phiên {dateLabel(s.trade_date)} · cập nhật {timeLabel(updatedAt)}
+          </div>
+
+          {s.error && <div className="alert alert-error">⚠ {s.error}</div>}
+
+          <Section title="Score" aside={<ScoreBar score={s.score} scoreMax={s.score_max} size="lg" />}>
+            <ScoreBreakdown breakdown={s.score_breakdown} bandClass={scoreBandClass(s.score)} />
+          </Section>
+
+          <Section title="Lịch sử 30 phiên gần nhất">
+            <ScoreHistoryChart {...history} />
+          </Section>
+
+          <Section title="Phiên gần nhất">
+            <div className="stat-grid">
+              <Stat label="Mở cửa" value={formatPrice(s.open)} />
+              <Stat label="Cao nhất" value={formatPrice(s.high)} />
+              <Stat label="Thấp nhất" value={formatPrice(s.low)} />
+              <Stat label="Khối lượng" value={formatVolume(s.volume)} sub={`tb10: ${formatVolume(s.avg_vol_10)}`} />
+              <Stat
+                label="KL / tb10"
+                value={formatRatio(ratio)}
+                cls={ratio >= 1.5 ? 'accent' : ''}
+              />
+              <Stat label="RSI (14)" value={s.rsi_14 ?? '—'} />
+            </div>
+            {range != null && (
+              <div className="day-range" title="Vị trí giá đóng cửa trong biên độ phiên">
+                <span className="muted">{formatPrice(s.low)}</span>
+                <span className="day-range-track">
+                  <span className="day-range-dot" style={{ left: `${Math.min(100, Math.max(0, range))}%` }} />
+                </span>
+                <span className="muted">{formatPrice(s.high)}</span>
+              </div>
+            )}
+          </Section>
+
+          <Section title="Xu hướng">
+            <div className="drawer-row">
+              <span className="drawer-label">MA20</span>
+              <span className="drawer-value">
+                {formatPrice(s.ma20)}{' '}
+                {s.above_ma20 != null && (
+                  <span className={`ma-tag ${s.above_ma20 ? 'up' : 'down'}`}>{s.above_ma20 ? 'Giá trên' : 'Giá dưới'}</span>
+                )}
+              </span>
+            </div>
+            <div className="trend-block">
+              <Sparkline data={s.trend_5d} width={320} height={56} fill />
+              {s.trend_5d?.length > 0 && (
+                <div className="trend-values">
+                  {s.trend_5d.map((v, i) => (
+                    <span key={i} className="trend-value">
+                      {formatPrice(v)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Section>
+
+          <Section title="Mốc giá kỹ thuật">
+            <TradePlan s={s} />
+            <p className="disclaimer">
+              Các mốc tính tự động từ ATR14, MA10 và đỉnh/đáy 20 phiên. Chỉ để tham khảo, không phải khuyến nghị đầu tư.
+            </p>
+          </Section>
+        </div>
+      </aside>
     </div>
   )
 }

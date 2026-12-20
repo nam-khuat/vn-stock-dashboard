@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import create_engine
@@ -40,6 +41,8 @@ class Basket(Base):
     icb_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     slug: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     symbol_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Rổ không còn trong nguồn (VD: ICB đổi tên) chỉ bị ẩn, KHÔNG xóa — xóa sẽ cascade mất lịch sử.
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
 
 
 class StockScore(Base):
@@ -90,8 +93,19 @@ class UpdateStatus(Base):
     snap_day: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
+# Không dùng Alembic: các thay đổi schema nhỏ được áp dụng idempotent tại đây.
+_MIGRATIONS = [
+    "ALTER TABLE baskets ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true",
+    "CREATE INDEX IF NOT EXISTS ix_stock_scores_symbol_snap ON stock_scores (symbol, snap_day DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_stock_scores_basket_snap ON stock_scores (basket_id, snap_day DESC)",
+]
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for stmt in _MIGRATIONS:
+            conn.execute(text(stmt))
 
 
 def get_db():

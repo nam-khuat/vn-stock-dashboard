@@ -57,7 +57,23 @@ class StatusOut(BaseModel):
     last_try: Optional[datetime] = None
     snap_day: Optional[date] = None
     message: Optional[str] = None
+    next_run: Optional[datetime] = None
+    cooldown_until: Optional[datetime] = None
 
 
 class RefreshOut(BaseModel):
     status: str
+    retry_after: Optional[int] = None
+
+
+class HistoryPoint(BaseModel):
+    snap_day: date
+    trade_date: Optional[date] = None
+    close: Optional[float] = None
+    change_pct: Optional[float] = None
+    score: Optional[int] = None
+
+
+class StockHistoryOut(BaseModel):
+    symbol: str
+    points: list[HistoryPoint]
