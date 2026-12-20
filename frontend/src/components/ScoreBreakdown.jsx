@@ -1,29 +1,35 @@
 import React from 'react'
 
-const LABELS = {
-  price: { text: 'Tăng giá', max: 3 },
-  liquidity: { text: 'Thanh khoản', max: 3 },
-  trend: { text: 'Xu hướng MA20', max: 2 },
-  momentum: { text: 'Momentum RSI', max: 2 },
-}
+// Giữ đồng bộ với backend/app/scoring.py
+const CRITERIA = [
+  { key: 'price', text: 'Tăng giá', max: 3, rule: '≥ 2.5%: 3đ · > 0%: 2đ' },
+  { key: 'liquidity', text: 'Thanh khoản', max: 3, rule: 'Chỉ khi phiên tăng: KL ≥ 1.5x tb10 phiên trước: 3đ · ≥ 1.2x: 2đ' },
+  { key: 'trend', text: 'Xu hướng', max: 2, rule: 'Giá đóng cửa > MA20 (cần đủ 20 phiên): 2đ' },
+  { key: 'momentum', text: 'Động lượng', max: 2, rule: 'RSI14 (Wilder) trong 48–72: 2đ' },
+]
 
 export default function ScoreBreakdown({ breakdown, bandClass }) {
-  if (!breakdown) return null
+  if (!breakdown) return <div className="muted">Chưa có dữ liệu.</div>
   return (
     <div className={`breakdown ${bandClass || ''}`}>
-      {Object.entries(LABELS).map(([key, cfg]) => {
-        const val = breakdown[key] ?? 0
-        const max = cfg.max
-        const pct = (val / max) * 100
+      {CRITERIA.map((c) => {
+        const val = breakdown[c.key] ?? 0
+        const full = val >= c.max
         return (
-          <div key={key} className="breakdown-row">
-            <span className="breakdown-label">{cfg.text}</span>
+          <div key={c.key} className={`breakdown-row${val > 0 ? ' hit' : ''}`}>
+            <div className="breakdown-head">
+              <span className="breakdown-label">
+                <span className="breakdown-check" aria-hidden="true">{val > 0 ? (full ? '●' : '◐') : '○'}</span>
+                {c.text}
+              </span>
+              <span className="breakdown-value">
+                {val}<span className="muted">/{c.max}</span>
+              </span>
+            </div>
             <span className="breakdown-track">
-              <span className="breakdown-fill" style={{ width: `${pct}%` }} />
+              <span className="breakdown-fill" style={{ width: `${(val / c.max) * 100}%` }} />
             </span>
-            <span className="breakdown-value">
-              {val}/{max}
-            </span>
+            <span className="breakdown-rule">{c.rule}</span>
           </div>
         )
       })}

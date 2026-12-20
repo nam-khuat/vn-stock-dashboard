@@ -5,12 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-
-def safe_float(val: Any, default: float = 0.0) -> float:
-    try:
-        return float(val)
-    except (TypeError, ValueError):
-        return default
+from utils import safe_float
 
 
 def calc_change_pct(close: float, prev_close: float) -> float:
@@ -19,27 +14,46 @@ def calc_change_pct(close: float, prev_close: float) -> float:
     return round(((close - prev_close) / prev_close) * 100, 2)
 
 
-def calc_rsi(close: pd.Series, period: int = 14) -> float:
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0).tail(period).mean()
-    loss = (-delta.where(delta < 0, 0)).tail(period).mean()
-    if loss == 0:
-        return 100.0 if gain > 0 else 50.0
-    rs = gain / loss
+def _wilder_mean(values: pd.Series, period: int) -> float | None:
+    """Trung bình làm mượt Wilder (RMA): seed = SMA `period` giá trị đầu, sau đó
+    avg = (avg_prev * (period - 1) + x) / period. Đây là cách RSI/ATR chuẩn (TradingView,
+    bảng điện) tính. Trả None nếu chưa đủ dữ liệu."""
+    vals = values.dropna().astype(float).tolist()
+    if len(vals) < period:
+        return None
+    avg = sum(vals[:period]) / period
+    for x in vals[period:]:
+        avg = (avg * (period - 1) + x) / period
+    return avg
+
+
+def calc_rsi(close: pd.Series, period: int = 14) -> float | None:
+    """RSI chuẩn Wilder. Cần ≥ period+1 giá đóng cửa; càng nhiều phiên càng hội tụ
+    (≥ ~100 phiên thì sai số < 0.1 so với bảng điện)."""
+    delta = close.astype(float).diff().iloc[1:]
+    if len(delta) < period:
+        return None
+    avg_gain = _wilder_mean(delta.clip(lower=0), period)
+    avg_loss = _wilder_mean((-delta).clip(lower=0), period)
+    if avg_gain is None or avg_loss is None:
+        return None
+    if avg_loss == 0:
+        return 100.0 if avg_gain > 0 else 50.0
+    rs = avg_gain / avg_loss
     return float(round(100 - (100 / (1 + rs)), 1))
 
 
 def calc_atr(df: pd.DataFrame, period: int = 14) -> float:
+    """ATR chuẩn Wilder trên True Range (bỏ phiên đầu vì chưa có prev_close)."""
     try:
         high = df["high"].astype(float)
         low = df["low"].astype(float)
-        close = df["close"].astype(float)
-        prev_close = close.shift(1)
-        tr = np.maximum(
-            high - low,
-            np.maximum((high - prev_close).abs(), (low - prev_close).abs()),
-        )
-        return safe_float(tr.tail(period).mean())
+        prev_close = df["close"].astype(float).shift(1)
+        tr = np.maximum(high - low, np.maximum((high - prev_close).abs(), (low - prev_close).abs())).iloc[1:]
+        atr = _wilder_mean(tr, period)
+        if atr is None:  # ít phiên: dùng trung bình đơn giản những gì có
+            atr = safe_float(tr.mean())
+        return safe_float(atr)
     except Exception:
         return 0.0
 
